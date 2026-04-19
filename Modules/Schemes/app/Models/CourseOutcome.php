@@ -1,0 +1,28 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Modules\Schemes\Models;
+
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+
+class CourseOutcome extends Model
+{
+    use HasFactory;
+
+    protected $fillable = [
+        'course_id',
+        'outcome_text',
+        'order',
+    ];
+
+    protected $casts = [
+        'order' => 'integer',
+    ];
+
+    public function course()
+    {
+        return $this->belongsTo(Course::class);
+    }
+}

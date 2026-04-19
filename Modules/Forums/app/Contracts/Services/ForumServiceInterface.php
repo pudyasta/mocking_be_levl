@@ -1,0 +1,31 @@
+<?php
+
+namespace Modules\Forums\Contracts\Services;
+
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Modules\Auth\Models\User;
+use Modules\Forums\Models\Reply;
+use Modules\Forums\Models\Thread;
+
+interface ForumServiceInterface
+{
+    public function getThreadsForScheme(int $schemeId, array $filters = [], ?string $search = null): LengthAwarePaginator;
+
+    public function createThread(array $data, User $user, int $courseId): Thread;
+
+    public function updateThread(Thread $thread, array $data): Thread;
+
+    public function deleteThread(Thread $thread, User $user): bool;
+
+    public function createReply(Thread $thread, array $data, User $user, ?int $parentId = null): Reply;
+
+    public function updateReply(Reply $reply, array $data): Reply;
+
+    public function deleteReply(Reply $reply, User $user): bool;
+
+    public function toggleThreadReaction(User $user, Thread $thread, string $type): array;
+
+    public function toggleReplyReaction(User $user, Reply $reply, string $type): array;
+
+    public function searchGlobal(string $query, int $limit = 5): \Illuminate\Support\Collection;
+}

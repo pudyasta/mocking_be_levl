@@ -1,0 +1,138 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Modules\Learning\Policies;
+
+use Modules\Auth\Models\User;
+use Modules\Learning\Enums\SubmissionState;
+use Modules\Learning\Models\Assignment;
+use Modules\Learning\Models\Submission;
+
+class SubmissionPolicy
+{
+    public function viewAny(User $user): bool
+    {
+        return true;
+    }
+
+    public function view(User $user, Submission $submission): bool
+    {
+        if ($user->hasRole('Superadmin') || $user->hasRole('Admin')) {
+            return true;
+        }
+
+        if ($submission->user_id === $user->id) {
+            return true;
+        }
+
+        $submission->loadMissing('assignment.unit.course');
+        $course = $submission->assignment?->unit?->course;
+
+        if (! $course) {
+            return false;
+        }
+
+        if ($user->hasRole('Instructor')) {
+            return $course->isAssignedInstructor($user);
+        }
+
+        return false;
+    }
+
+    public function create(User $user): bool
+    {
+        return $user->hasRole('Student') || $user->hasRole('Superadmin');
+    }
+
+    public function createForAssignment(User $user, Assignment $assignment): bool
+    {
+        if ($user->hasRole('Superadmin')) {
+            return true;
+        }
+
+        if (! $user->hasRole('Student')) {
+            return false;
+        }
+
+        $courseId = $assignment->getCourseId();
+        if (! $courseId) {
+            return false;
+        }
+
+        return \Modules\Enrollments\Models\Enrollment::where('user_id', $user->id)
+            ->where('course_id', $courseId)
+            ->whereIn('status', ['active', 'completed'])
+            ->exists();
+    }
+
+    public function update(User $user, Submission $submission): bool
+    {
+        if ($user->hasRole('Superadmin')) {
+            return true;
+        }
+
+        return $submission->user_id === $user->id && $submission->status === 'draft';
+    }
+
+    public function accessQuestions(User $user, Submission $submission): \Illuminate\Auth\Access\Response
+    {
+        if ($user->hasRole('Superadmin') || $user->hasRole('Admin')) {
+            return \Illuminate\Auth\Access\Response::allow();
+        }
+
+        if (! $user->hasRole('Student')) {
+            return \Illuminate\Auth\Access\Response::deny(__('messages.forbidden'));
+        }
+
+        if ($submission->user_id !== $user->id) {
+            return \Illuminate\Auth\Access\Response::deny(__('messages.forbidden'));
+        }
+
+        if ($submission->state !== SubmissionState::InProgress) {
+            return \Illuminate\Auth\Access\Response::deny(__('messages.submissions.finished'));
+        }
+
+        return \Illuminate\Auth\Access\Response::allow();
+    }
+
+    public function saveAnswer(User $user, Submission $submission): \Illuminate\Auth\Access\Response
+    {
+        return $this->accessQuestions($user, $submission);
+    }
+
+    public function submit(User $user, Submission $submission): \Illuminate\Auth\Access\Response
+    {
+        return $this->accessQuestions($user, $submission);
+    }
+
+    public function delete(User $user, Submission $submission): bool
+    {
+        if ($user->hasRole('Superadmin')) {
+            return true;
+        }
+
+        return $submission->user_id === $user->id && $submission->status === 'draft';
+    }
+
+    public function grade(User $user, Submission $submission): bool
+    {
+        if ($user->hasRole('Superadmin')) {
+            return true;
+        }
+
+        $submission->loadMissing('assignment.unit.course');
+        $course = $submission->assignment?->unit?->course;
+
+        if (! $course) {
+            return false;
+        }
+
+        // Admin can grade all submissions
+        if ($user->hasRole('Admin')) {
+            return true;
+        }
+
+        return $user->hasRole('Instructor') && $course->isAssignedInstructor($user);
+    }
+}

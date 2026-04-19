@@ -1,0 +1,93 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Modules\Common\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Cache;
+use Modules\Common\Traits\PgSearchable;
+
+class MasterDataItem extends Model
+{
+    use PgSearchable;
+
+    protected array $searchable_columns = [
+        'type',
+        'value',
+        'label',
+    ];
+
+    private const CACHE_TAG = 'master_data';
+
+    private const CACHE_TTL = 3600;
+
+    protected $table = 'master_data';
+
+    protected $fillable = [
+        'type',
+        'value',
+        'label',
+        'metadata',
+        'is_system',
+        'is_active',
+        'sort_order',
+    ];
+
+    protected $casts = [
+        'metadata' => 'array',
+        'is_system' => 'boolean',
+        'is_active' => 'boolean',
+        'sort_order' => 'integer',
+    ];
+
+    public static function getByType(string $type): \Illuminate\Database\Eloquent\Collection
+    {
+        return Cache::tags([self::CACHE_TAG])->remember(
+            "type:{$type}",
+            self::CACHE_TTL,
+            fn () => self::where('type', $type)
+                ->where('is_active', true)
+                ->orderBy('sort_order')
+                ->get()
+        );
+    }
+
+    public static function getByTypeAndValue(string $type, string $value): ?self
+    {
+        $items = self::getByType($type);
+
+        return $items->firstWhere('value', $value);
+    }
+
+    public static function clearCache(string $type): void
+    {
+        Cache::tags([self::CACHE_TAG])->forget("type:{$type}");
+    }
+
+    public static function clearAllCache(): void
+    {
+        Cache::tags([self::CACHE_TAG])->flush();
+    }
+
+    protected static function booted(): void
+    {
+        static::saved(function (self $item) {
+            self::clearCache($item->type);
+        });
+
+        static::deleted(function (self $item) {
+            self::clearCache($item->type);
+        });
+    }
+
+    public function scopeActive($query, bool $isActive = true)
+    {
+        return $query->where('is_active', $isActive);
+    }
+
+    public function scopeOfType($query, string $type)
+    {
+        return $query->where('type', $type);
+    }
+}

@@ -1,0 +1,19 @@
+{
+    "Auth": true,
+    "Schemes": true,
+    "Enrollments": true,
+    "Learning": true,
+    "Grading": true,
+    "Gamification": true,
+    "Notifications": true,
+    "Operations": true,
+    "Common": true,
+    "Forums": true,
+    "Content": true,
+    "Search": true,
+    "Questions": true,
+    "Benchmark": true,
+    "Mail": true,
+    "Dashboard": true,
+    "Trash": true
+}

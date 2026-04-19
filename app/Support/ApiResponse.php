@@ -1,0 +1,276 @@
+<?php
+
+namespace App\Support;
+
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Http\JsonResponse;
+
+trait ApiResponse
+{
+    private static function translate(string $message, array $params = []): string
+    {
+        if (str_contains($message, '.') && trans()->has($message)) {
+            return __($message, $params);
+        }
+
+        return $message;
+    }
+
+    protected function success(
+        mixed $data = null,
+        string $message = 'messages.success',
+        array $params = [],
+        int $status = 200,
+        ?array $meta = null
+    ): JsonResponse {
+        return response()->json(
+            [
+                'success' => true,
+                'message' => self::translate($message, $params),
+                'data' => $data,
+                'meta' => $meta,
+                'errors' => null,
+            ],
+            $status
+        );
+    }
+
+    protected function created(
+        mixed $data = null,
+        string $message = 'messages.created',
+        array $params = [],
+        ?array $meta = null
+    ): JsonResponse {
+        return $this->success($data, $message, $params, 201, $meta);
+    }
+
+    protected function error(
+        string $message = 'messages.error',
+        array $params = [],
+        int $status = 400,
+        ?array $errors = null,
+        mixed $data = null,
+        ?array $meta = null
+    ): JsonResponse {
+        $response = [
+            'success' => false,
+            'message' => self::translate($message, $params),
+            'errors' => $errors,
+        ];
+
+        if ($data !== null) {
+            $response['data'] = $data;
+        }
+
+        if ($meta !== null) {
+            $response['meta'] = $meta;
+        }
+
+        return response()->json($response, $status);
+    }
+
+    protected function paginateResponse(
+        LengthAwarePaginator $paginator,
+        string $message = 'messages.data_retrieved',
+        int $status = 200,
+        ?array $additionalMeta = null,
+        array $params = []
+    ): JsonResponse {
+        $request = request();
+        $collection = $paginator->getCollection();
+
+        $meta = [
+            'pagination' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'from' => $paginator->firstItem(),
+                'to' => $paginator->lastItem(),
+                'has_next' => $paginator->hasMorePages(),
+                'has_prev' => $paginator->currentPage() > 1,
+            ],
+        ];
+
+        if ($request->has('sort')) {
+            $meta['sorting'] = [
+                'sort_by' => $request->get('sort'),
+                'sort_order' => $request->get('sort_order', 'asc'),
+            ];
+        }
+
+        foreach (['filter', 'filters'] as $key) {
+            if ($request->has($key)) {
+                $meta['filtering'] = $request->get($key);
+                break;
+            }
+        }
+
+        if ($request->filled('search')) {
+            $meta['search'] = [
+                'query' => $request->get('search'),
+            ];
+        }
+
+        if ($additionalMeta) {
+            $meta = array_replace_recursive($meta, $additionalMeta);
+        }
+
+        $finalMessage = self::translate($message, $params);
+
+        return response()->json(
+            [
+                'success' => true,
+                'message' => $finalMessage,
+                'data' => $collection,
+                'meta' => $meta,
+                'errors' => null,
+            ],
+            $status
+        );
+    }
+
+    protected function validationError(
+        array $errors,
+        string $message = 'messages.validation_failed',
+        array $params = []
+    ): JsonResponse {
+        return $this->error(
+            message: $message,
+            params: $params,
+            status: 422,
+            errors: $errors
+        );
+    }
+
+    /**
+     * Format validation errors into a readable summary.
+     *
+     * @param  array  $errors  Validation errors array
+     * @param  int  $maxFields  Maximum number of fields to include in summary
+     * @return string Formatted error summary
+     */
+    protected function formatValidationSummary(array $errors, int $maxFields = 3): string
+    {
+        $fieldCount = count($errors);
+        
+        if ($fieldCount === 0) {
+            return __('messages.validation_failed');
+        }
+        
+        $messages = [];
+        $count = 0;
+        
+        foreach ($errors as $field => $fieldErrors) {
+            if ($count >= $maxFields) {
+                break;
+            }
+            
+            $errorMessages = is_array($fieldErrors) ? $fieldErrors : [$fieldErrors];
+            $messages[] = implode(' ', $errorMessages);
+            $count++;
+        }
+        
+        $summary = implode(' ', $messages);
+        
+        if ($fieldCount > $maxFields) {
+            $remaining = $fieldCount - $maxFields;
+            $summary .= ' '.trans_choice('messages.and_n_more_errors', $remaining, ['count' => $remaining]);
+        }
+        
+        return $summary;
+    }
+
+    /**
+     * Enhanced validation error response with formatted summary.
+     *
+     * @param  array  $errors  Validation errors array
+     * @param  string|null  $customMessage  Custom message (optional)
+     * @param  array  $params  Translation parameters
+     * @return \Illuminate\Http\JsonResponse
+     */
+    protected function validationErrorEnhanced(
+        array $errors,
+        ?string $customMessage = null,
+        array $params = []
+    ): JsonResponse {
+        $message = $customMessage ?? $this->formatValidationSummary($errors);
+        
+        return $this->error(
+            message: $message,
+            params: $params,
+            status: 422,
+            errors: $errors
+        );
+    }
+
+    protected function notFound(
+        string $message = 'messages.not_found',
+        array $params = []
+    ): JsonResponse {
+        return $this->error($message, $params, 404);
+    }
+
+    protected function unauthorized(
+        string $message = 'messages.unauthorized',
+        array $params = []
+    ): JsonResponse {
+        return $this->error($message, $params, 401);
+    }
+
+    protected function forbidden(
+        string $message = 'messages.forbidden',
+        array $params = []
+    ): JsonResponse {
+        return $this->error($message, $params, 403);
+    }
+
+    protected function noContent(): JsonResponse
+    {
+        return response()->noContent();
+    }
+
+    public static function successStatic(
+        mixed $data = null,
+        string $message = 'messages.success',
+        array $params = [],
+        int $status = 200,
+        ?array $meta = null
+    ): JsonResponse {
+        return response()->json(
+            [
+                'success' => true,
+                'message' => self::translate($message, $params),
+                'data' => $data,
+                'meta' => $meta,
+                'errors' => null,
+            ],
+            $status
+        );
+    }
+
+    public static function errorStatic(
+        string $message = 'messages.error',
+        array $params = [],
+        int $status = 400,
+        ?array $errors = null,
+        mixed $data = null,
+        ?array $meta = null
+    ): JsonResponse {
+        $response = [
+            'success' => false,
+            'message' => self::translate($message, $params),
+            'errors' => $errors,
+        ];
+
+        if ($data !== null) {
+            $response['data'] = $data;
+        }
+
+        if ($meta !== null) {
+            $response['meta'] = $meta;
+        }
+
+        return response()->json($response, $status);
+    }
+}

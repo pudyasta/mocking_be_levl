@@ -1,0 +1,289 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Modules\Schemes\Services;
+
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Modules\Schemes\Contracts\Repositories\LessonBlockRepositoryInterface;
+use Modules\Schemes\Models\LessonBlock;
+use Spatie\QueryBuilder\AllowedFilter;
+use Spatie\QueryBuilder\QueryBuilder;
+
+class LessonBlockService
+{
+    use \App\Support\Traits\BuildsQueryBuilderRequest;
+
+    public function __construct(
+        private readonly LessonBlockRepositoryInterface $repository
+    ) {}
+
+    public function validateHierarchy(int $courseId, int $unitId, int $lessonId): void
+    {
+        $lesson = \Modules\Schemes\Models\Lesson::with('unit')->findOrFail($lessonId);
+
+        if (
+            (int) $lesson->unit?->course_id !== $courseId ||
+            (int) $lesson->unit_id !== $unitId
+        ) {
+            throw new \Illuminate\Database\Eloquent\ModelNotFoundException(__('messages.lesson_blocks.lesson_not_in_course'));
+        }
+    }
+
+    public function list(int $lessonId, array $filters = []): Collection
+    {
+        return cache()->tags(['schemes', 'lesson_blocks'])->remember(
+            "schemes:lesson_blocks:lesson:{$lessonId}:".md5(json_encode($filters)),
+            300,
+            function () use ($lessonId, $filters) {
+                $query = QueryBuilder::for(LessonBlock::class, $this->buildQueryBuilderRequest($filters))
+                    ->with(['lesson.unit.course'])
+                    ->where('lesson_id', $lessonId)
+                    ->allowedFilters([
+                        AllowedFilter::exact('block_type'),
+                    ])
+                    ->allowedSorts(['order', 'created_at'])
+                    ->defaultSort('order');
+
+                return $query->get();
+            }
+        );
+    }
+
+    public function create(int $lessonId, array $data, ?UploadedFile $mediaFile): LessonBlock
+    {
+        return DB::transaction(function () use ($lessonId, $data, $mediaFile) {
+            if (isset($data['order'])) {
+                LessonBlock::where('lesson_id', $lessonId)
+                    ->where('order', '>=', $data['order'])
+                    ->increment('order');
+                $nextOrder = $data['order'];
+            } else {
+                $nextOrder = $this->repository->getMaxOrderForLesson($lessonId);
+                $nextOrder = $nextOrder ? $nextOrder + 1 : 1;
+            }
+
+            $blockData = [
+                'lesson_id' => $lessonId,
+                'slug' => (string) Str::uuid(),
+                'block_type' => $data['type'],
+                'content' => $data['content'] ?? null,
+                'order' => $nextOrder,
+            ];
+
+            // Add external URL if provided
+            if (isset($data['external_url'])) {
+                $blockData['external_url'] = $data['external_url'];
+            }
+
+            $block = $this->repository->create($blockData);
+
+            // Only handle media file if not external link
+            if ($mediaFile && !in_array($data['type'], ['link', 'youtube', 'drive', 'embed'])) {
+                $media = $block
+                    ->addMedia($mediaFile)
+                    ->toMediaCollection('media');
+
+                if ($data['type'] === 'video') {
+                    $this->storeVideoMetadata($media);
+                }
+            }
+
+            cache()->tags(['schemes', 'lesson_blocks'])->flush();
+
+            return $block->fresh();
+        });
+    }
+
+    public function update(int $lessonId, int $blockId, array $data, ?UploadedFile $mediaFile = null): LessonBlock
+    {
+        return DB::transaction(function () use ($lessonId, $blockId, $data, $mediaFile) {
+            $block = $this->repository->findByLessonAndId($lessonId, $blockId);
+
+            if (! $block) {
+                throw new \Illuminate\Database\Eloquent\ModelNotFoundException;
+            }
+
+            // Type cannot be changed during update
+            $update = [
+                'content' => data_get($data, 'content', $block->content),
+            ];
+
+            $blockTypeValue = $block->block_type instanceof \BackedEnum
+                ? $block->block_type->value
+                : $block->block_type;
+
+            if (($data['video_source'] ?? null) === 'upload' && $blockTypeValue === 'video') {
+                $update['external_url'] = null;
+            } elseif (isset($data['external_url'])) {
+                $update['external_url'] = $data['external_url'];
+            }
+
+            if (isset($data['order']) && $data['order'] != $block->order) {
+                $newOrder = $data['order'];
+                $currentOrder = $block->order;
+
+                if ($newOrder < $currentOrder) {
+
+                    LessonBlock::where('lesson_id', $lessonId)
+                        ->where('order', '>=', $newOrder)
+                        ->where('order', '<', $currentOrder)
+                        ->increment('order');
+                } elseif ($newOrder > $currentOrder) {
+
+                    LessonBlock::where('lesson_id', $lessonId)
+                        ->where('order', '>', $currentOrder)
+                        ->where('order', '<=', $newOrder)
+                        ->decrement('order');
+                }
+
+                $update['order'] = $newOrder;
+            }
+
+            $block->update($update);
+
+            if (($data['video_source'] ?? null) === 'embed' && $blockTypeValue === 'video') {
+                $block->clearMediaCollection('media');
+            }
+
+            if ($mediaFile) {
+                $block->clearMediaCollection('media');
+
+                $media = $block
+                    ->addMedia($mediaFile)
+                    ->toMediaCollection('media');
+
+                // Use existing block type for video metadata
+                if ($block->block_type === 'video') {
+                    $this->storeVideoMetadata($media);
+                }
+            }
+
+            $updated = $block->fresh();
+            cache()->tags(['schemes', 'lesson_blocks'])->flush();
+
+            return $updated;
+        });
+    }
+
+    public function delete(int $lessonId, int $blockId): bool
+    {
+        return DB::transaction(function () use ($lessonId, $blockId) {
+            $block = $this->repository->findByLessonAndId($lessonId, $blockId);
+
+            if (! $block) {
+                throw new \Illuminate\Database\Eloquent\ModelNotFoundException;
+            }
+
+            $deletedOrder = $block->order;
+            $deleted = (bool) $block->delete();
+
+            if ($deleted) {
+
+                LessonBlock::where('lesson_id', $lessonId)
+                    ->where('order', '>', $deletedOrder)
+                    ->decrement('order');
+            }
+
+            if ($deleted) {
+                cache()->tags(['schemes', 'lesson_blocks'])->flush();
+            }
+
+            return $deleted;
+        });
+    }
+
+    public function reorder(int $lessonId, array $blocks): bool
+    {
+        return DB::transaction(function () use ($lessonId, $blocks) {
+            foreach ($blocks as $blockData) {
+                LessonBlock::where('lesson_id', $lessonId)
+                    ->where('id', $blockData['id'])
+                    ->update(['order' => $blockData['order']]);
+            }
+
+            cache()->tags(['schemes', 'lesson_blocks'])->flush();
+
+            return true;
+        });
+    }
+
+    public function bulkDelete(int $lessonId, array $blockIds): int
+    {
+        return DB::transaction(function () use ($lessonId, $blockIds) {
+            $blocks = LessonBlock::where('lesson_id', $lessonId)
+                ->whereIn('id', $blockIds)
+                ->orderBy('order')
+                ->get();
+
+            if ($blocks->isEmpty()) {
+                return 0;
+            }
+
+            $deletedCount = 0;
+            $minOrder = $blocks->min('order');
+
+            foreach ($blocks as $block) {
+                if ($block->delete()) {
+                    $deletedCount++;
+                }
+            }
+
+            if ($deletedCount > 0) {
+                $remainingBlocks = LessonBlock::where('lesson_id', $lessonId)
+                    ->where('order', '>', $minOrder)
+                    ->orderBy('order')
+                    ->get();
+
+                $newOrder = $minOrder;
+                foreach ($remainingBlocks as $block) {
+                    $block->update(['order' => $newOrder]);
+                    $newOrder++;
+                }
+
+                cache()->tags(['schemes', 'lesson_blocks'])->flush();
+            }
+
+            return $deletedCount;
+        });
+    }
+
+    private function storeVideoMetadata($media): void
+    {
+        try {
+            $path = $media->getPath();
+            $ffprobe = config('media-library.ffprobe_path', '/usr/bin/ffprobe');
+
+            if (file_exists($path) && is_executable($ffprobe)) {
+                $cmd = sprintf(
+                    '%s -v quiet -print_format json -show_format -show_streams %s',
+                    escapeshellarg($ffprobe),
+                    escapeshellarg($path)
+                );
+
+                $output = shell_exec($cmd);
+                if ($output) {
+                    $data = json_decode($output, true);
+                    if (isset($data['format']['duration'])) {
+                        $media->setCustomProperty('duration', (float) $data['format']['duration']);
+                    }
+                    if (isset($data['streams'][0])) {
+                        $stream = $data['streams'][0];
+                        if (isset($stream['width'])) {
+                            $media->setCustomProperty('width', (int) $stream['width']);
+                        }
+                        if (isset($stream['height'])) {
+                            $media->setCustomProperty('height', (int) $stream['height']);
+                        }
+                    }
+                    $media->save();
+                }
+            }
+        } catch (\Throwable $e) {
+            \Log::warning('Failed to extract video metadata: '.$e->getMessage());
+        }
+    }
+}
